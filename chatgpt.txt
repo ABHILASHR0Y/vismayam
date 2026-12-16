@@ -1,0 +1,147 @@
+SAFEROUTE — PHASE 1 PROJECT HANDOVER LOG (chatgpt.txt)
+Spec Version: 3.0
+Last updated: 2026-12-16T13:39:00+05:30
+
+================================================================================
+1. PROJECT CONCEPT & CURRENT SCOPE
+================================================================================
+Working name: SafeRoute
+Direction: Safety-aware navigation and route-comparison application (initially
+designed around women's travel safety). Central Phase 1 feature is a
+transparent, mode-specific, time-aware Night Score out of 100 for every
+candidate route (including the conventional/fastest blue route), subject to
+travel-time detour and mode-legality constraints.
+
+Phase 1 scope implemented (v3.0):
+- Home / Trip Search: origin & destination search, device GPS, manual map-tap
+  picking, recents, favourites, Travel Mode selector (Walking vs Driving),
+  Departure Time ("Leave now" or planned local datetime), detour tolerance,
+  and Simulated Demo Mode.
+- Interactive Route Explorer map: simultaneous Blue (conventional/fastest),
+  Green (safety-preferred when different from fastest), and Yellow/Amber
+  (alternative) polylines; evidence-completeness opacity; visible legend;
+  clickable polylines; nearby facility + public CCTV markers with popups.
+- Route Comparison panel: Night Score out of 100 (or "Not enough data" when
+  confidence < 0.35), spatial distribution metrics, passage-time open counts,
+  24/7 badges, petrol pumps, pharmacies, hospitals/police, public CCTV caveats,
+  factor breakdown, unknown factors, and optional read-only Groq AI summary.
+- Basic Navigation mode: selected route highlighted, next turn instruction,
+  remaining distance & ETA, live GPS watchPosition, off-route detection (>65m)
+  with real recalculation, and Position Test Simulator.
+- API Setup Wizard & Provider Health Check (v3.0): reachable from header
+  "API Setup" pill; manages backend-only masked keys, connection testing,
+  Groq model discovery/selection, and "Continue with available services".
+
+Out of scope (Pending / Future phases):
+- Driver identity/liveness verification, impairment screening, ride-sharing with
+  trusted contacts, SOS/emergency escalation, community report submission.
+
+================================================================================
+2. CONFIRMED DESIGN DECISIONS
+================================================================================
+- Bright, friendly Bumble-inspired UI: warm cream (#FFFDF6 / #FAF4E2), sunshine
+  yellow (#FFD21E), soft green (#2E9E6B), blue (#2563EB), amber (#F59E0B).
+- Strict data integrity & AI guardrails:
+  - Missing, stale, or ambiguous data is ALWAYS marked "Unknown" and never used
+    to classify an area as safe or unsafe.
+  - Groq AI is strictly optional, backend-only (`https://api.groq.com/openai/v1`),
+    and only summarizes already-computed route facts; it cannot alter Night
+    Score, ranking, geometry, or invent data.
+  - All secret keys stay on the backend (`.env` / chmod-0600 git-ignored
+    `.saferoute_secrets.json`) and are masked/redacted from all responses/logs.
+
+================================================================================
+3. TECHNOLOGY STACK & ARCHITECTURE
+================================================================================
+- Frontend: React 19, TypeScript, Vite 6, MapLibre GL JS 5, Lucide icons, Vitest
+- Backend: Python 3.12, FastAPI, Pydantic v2 / pydantic-settings, httpx, pytest
+- Local Persistence: SQLite (`backend/saferoute_phase1.db`) + backend secret
+  store (`backend/.saferoute_secrets.json`, git-ignored).
+- Note on Flutter/PostgreSQL: Flutter/Dart, Xcode, and PostgreSQL/PostGIS are
+  not installed on this machine; per user decision, Phase 1 uses the runnable
+  web + FastAPI stack with SQLite.
+
+================================================================================
+4. APIS, ADAPTERS & CONFIGURATION STATUS
+================================================================================
+- Map Tiles & Style Adapter (`config.py`):
+  - MapTiler (`MAPTILER_API_KEY`, `MAPTILER_STYLE_URL`) when configured;
+  - OpenFreeMap (`https://tiles.openfreemap.org/styles/liberty`) fallback
+    (verified HTTP 200).
+- Routing Adapter (`services/routing.py`):
+  - openrouteservice (`ORS_API_KEY`, `foot-walking` / `driving-car`,
+    `alternative_routes` under 100 km) — unit-tested with mock transport; live
+    ORS key Not yet verified.
+  - GraphHopper Directions API (`GRAPHHOPPER_API_KEY`, `foot` / `car`) — Not
+    yet verified live (no key set).
+  - OSRM zero-key fallback: FOSSGIS OSRM Foot (`routing.openstreetmap.de/routed-foot`)
+    for walking and `router.project-osrm.org` for driving — verified live.
+- Geocoding Adapter (`services/geocoding.py`):
+  - GraphHopper Geocoding (`GRAPHHOPPER_API_KEY`), Photon (`photon.komoot.io`),
+    and OSM Nominatim (user-triggered low-volume). Nominatim verified live.
+- POIs & Facilities (`services/places.py`):
+  - Configurable `OVERPASS_ENDPOINTS` list with bounded retries/backoff and
+    stale-cache fallback (explicitly labelled stale). Note: public Overpass
+    endpoints returned 502/timeouts during live check; stale-cache & parsing
+    are unit-tested.
+- Optional Groq AI (`services/groq_explainer.py`):
+  - OpenAI-compatible `/models` (for test & model selection) and
+    `/chat/completions`. Disabled cleanly when no key is saved. Live Groq key
+    Not yet verified (no key configured).
+
+================================================================================
+5. NIGHT SCORE FORMULA & MODE-SPECIFIC PROFILES
+================================================================================
+- Weighted 6-factor model evaluated over KNOWN factors only; `data_completeness`
+  < 0.35 returns `night_score = None` ("Not enough data").
+- Separate mode profiles: `walking` (corridor 130 m, segments 250 m, gap
+  benchmark 900 m, fuel low relevance 0.1x, motorways ineligible) vs `driving`
+  (corridor 250 m, segments 750 m, gap benchmark 2500 m, open fuel high
+  relevance).
+- Distribution metrics: `segment_coverage_ratio`, `max_unsupported_gap_m`,
+  `clustering_penalty`, exponential distance decay, and 25 m deduplication.
+- Passage-time opening hours (`services/opening_hours.py`): evaluates `24/7`,
+  weekday ranges, and overnight shifts in user IANA timezone at estimated
+  segment passage time.
+
+================================================================================
+6. FILES CREATED / UPDATED IN v3.0
+================================================================================
+Backend (`backend/`):
+- `app/config.py` (SecretStore, mask_secret, redact_secrets, v3 adapters)
+- `app/models.py` (ProviderSetupItem, SetupKeysUpdate, AiExplainRequest/Response)
+- `app/main.py` (lifespan health check, `/api/setup/*`, `/api/ai/explain`)
+- `app/services/http_retry.py` (bounded retries + jitter, skips 400/401/403/404)
+- `app/services/groq_explainer.py` (Groq `/models` test & grounded explainer)
+- `app/services/provider_health.py` (provider setup list & connection tests)
+- `app/services/routing.py` (ORS + GraphHopper + OSRM adapters)
+- `app/services/geocoding.py` (GraphHopper + Photon + Nominatim adapters)
+- `app/services/places.py` (endpoint rotation + stale-cache fallback)
+- `tests/test_providers_v3.py`, `.env.example`
+
+Frontend (`frontend/`):
+- `src/components/ApiSetupModal.tsx` (API Setup wizard + Groq key/model UI)
+- `src/components/RouteComparisonPanel.tsx` (optional Groq AI summary box)
+- `src/App.tsx`, `src/types.ts`, `src/api/client.ts`, `src/styles.css`
+- `src/test/navigation.test.tsx`
+
+Root: `.gitignore`, `chatgpt.txt`
+
+================================================================================
+7. TESTS PERFORMED & ACTUAL RESULTS
+================================================================================
+- Backend pytest (`backend/.venv/bin/pytest -v`): 20 passed, 0 failed.
+  Includes all v2.0 scoring/hours/mode/API tests plus v3.0 tests for secret
+  masking & redaction, 401 non-retry vs 429 retry, provider connection tests,
+  ORS adapter priority, Groq disabled fallback, and Overpass stale cache.
+- Frontend Vitest (`cd frontend && npm test`): 7 passed, 0 failed.
+- Frontend build (`cd frontend && npm run build`): Passed (`tsc -b && vite build`).
+
+================================================================================
+8. NEXT STEPS
+================================================================================
+1. Open http://127.0.0.1:5173/ and click "API Setup" in the top bar to enter
+   your replacement API keys (ORS / MapTiler / GraphHopper / optional Groq),
+   click "Test key" / "Test connection", and save them securely to the backend.
+2. Test live Walking vs Driving routes and Departure Time ("Plan time") in Brave
+   or Safari.
