@@ -115,7 +115,7 @@ class Settings(BaseSettings):
     user_agent: str = "SafeRoutePhase1/0.4 (local-development)"
     default_max_detour_ratio: float = 1.35
 
-    ors_base_url: str = "https://api.openrouteservice.org"
+    ors_base_url: str = "https://api.heigit.org/openrouteservice"
     valhalla_base_url: str = "https://valhalla1.openstreetmap.de"
     osrm_driving_base_url: str = "https://router.project-osrm.org"
     osrm_walking_base_url: str = "https://routing.openstreetmap.de/routed-foot"
@@ -123,7 +123,7 @@ class Settings(BaseSettings):
     photon_base_url: str = "https://photon.komoot.io"
     nominatim_base_url: str = "https://nominatim.openstreetmap.org"
     overpass_endpoints: str = (
-        "https://overpass-api.de/api/interpreter,https://lz4.overpass-api.de/api/interpreter"
+        "https://overpass-api.de/api/interpreter,https://lz4.overpass-api.de/api/interpreter,https://maps.mail.ru/osm/tools/overpass/api/interpreter,https://overpass.private.coffee/api/interpreter"
     )
     openfreemap_style_url: str = "https://tiles.openfreemap.org/styles/liberty"
     groq_base_url: str = "https://api.groq.com/openai/v1"

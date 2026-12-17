@@ -224,25 +224,38 @@ async def test_provider_connection(
             return ("Temporarily unavailable", f"GraphHopper returned HTTP {resp.status_code}.", [])
 
         if provider_id == "overpass":
-            endpoint = settings.parsed_overpass_endpoints()[0]
-            resp = await request_with_retry(
-                http,
-                "POST",
-                endpoint,
-                data={"data": "[out:json][timeout:5];node(9.97,76.28,9.975,76.29);out 1;"},
-                headers={"User-Agent": settings.user_agent},
-                max_retries=0,
-                secrets=secrets,
-            )
-            if resp.status_code == 200:
+            last_status: SetupStatusValue = "Temporarily unavailable"
+            last_msg = "No Overpass endpoints configured."
+            for endpoint in settings.parsed_overpass_endpoints():
                 try:
-                    resp.json()
-                    return ("Connected", f"Overpass ({endpoint}) responded with valid JSON.", [])
-                except ValueError:
-                    return ("Temporarily unavailable", "Overpass returned non-JSON response.", [])
-            if resp.status_code == 429:
-                return ("Rate limited", "Overpass rate limit reached.", [])
-            return ("Temporarily unavailable", f"Overpass returned HTTP {resp.status_code}.", [])
+                    resp = await request_with_retry(
+                        http,
+                        "POST",
+                        endpoint,
+                        data={"data": "[out:json][timeout:5];node(9.97,76.28,9.975,76.29);out 1;"},
+                        headers={"User-Agent": settings.user_agent},
+                        max_retries=0,
+                        secrets=secrets,
+                    )
+                except httpx.HTTPError as exc:
+                    last_status = "Temporarily unavailable"
+                    last_msg = redact_secrets(f"Overpass ({endpoint}) failed: {exc}", secrets)
+                    continue
+                if resp.status_code == 200:
+                    try:
+                        resp.json()
+                        return ("Connected", f"Overpass ({endpoint}) responded with valid JSON.", [])
+                    except ValueError:
+                        last_status = "Temporarily unavailable"
+                        last_msg = f"Overpass ({endpoint}) returned non-JSON response."
+                        continue
+                if resp.status_code == 429:
+                    last_status = "Rate limited"
+                    last_msg = f"Overpass ({endpoint}) rate limit reached."
+                    continue
+                last_status = "Temporarily unavailable"
+                last_msg = f"Overpass ({endpoint}) returned HTTP {resp.status_code}."
+            return (last_status, last_msg, [])
 
         return ("Temporarily unavailable", f"Unknown provider '{provider_id}'.", [])
     except httpx.HTTPError as exc:

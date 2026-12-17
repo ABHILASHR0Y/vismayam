@@ -308,3 +308,22 @@ async def test_overpass_stale_cache_fallback_labels_stale(tmp_path: Path) -> Non
         assert ev2.status.status == "degraded"
         assert "stale" in ev2.status.message.lower()
         assert len(ev2.places) == 1
+
+
+@pytest.mark.asyncio
+async def test_overpass_connection_test_falls_back_across_endpoints(tmp_path: Path) -> None:
+    settings = _test_settings(
+        tmp_path,
+        overpass_endpoints="https://overpass-html.test/api,https://overpass-ok.test/api",
+    )
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "overpass-html.test" in str(req.url):
+            return httpx.Response(200, text="<html>not json</html>")
+        return httpx.Response(200, json={"elements": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        st, msg, _ = await run_provider_check("overpass", settings, client=client)
+        assert st == "Connected"
+        assert "https://overpass-ok.test/api" in msg
+
