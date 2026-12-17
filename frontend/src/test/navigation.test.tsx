@@ -8,7 +8,24 @@ import {
 import { RouteComparisonPanel } from '../components/RouteComparisonPanel';
 import { SearchSheet } from '../components/SearchSheet';
 import { ApiSetupModal } from '../components/ApiSetupModal';
-import type { CompareRoutesResponse, RouteComparisonItem } from '../types';
+import type { CompareRoutesResponse, RouteComparisonItem, TeaStopItem } from '../types';
+
+const sampleTeaStop: TeaStopItem = {
+  place_id: 'tea-1',
+  name: 'Kalady Tea Stall',
+  category: 'tea_shop',
+  latitude: 10.17,
+  longitude: 76.43,
+  route_distance_meters: 85,
+  detour_minutes: 3.2,
+  opening_status: 'unknown',
+  is_24_7: false,
+  opening_hours_raw: null,
+  estimated_passage_time: '2026-12-17T21:15:00+05:30',
+  marker: '🫖',
+  source: 'OpenStreetMap Overpass',
+  confidence: 'medium',
+};
 
 const sampleRoute: RouteComparisonItem = {
   id: 'route-1',
@@ -16,8 +33,8 @@ const sampleRoute: RouteComparisonItem = {
   color_hex: '#2E9E6B',
   label: 'Safety-Preferred Route',
   travel_mode: 'walking',
-  departure_time: '2026-12-16T22:00:00+05:30',
-  estimated_arrival_time: '2026-12-16T22:28:00+05:30',
+  departure_time: '2026-12-17T21:00:00+05:30',
+  estimated_arrival_time: '2026-12-17T21:28:00+05:30',
   geometry: [
     [76.2673, 9.9312],
     [76.2673, 9.9412],
@@ -35,13 +52,15 @@ const sampleRoute: RouteComparisonItem = {
   score_status: 'scored',
   score_display: '78 / 100',
   data_completeness: 0.72,
-  confidence_label: 'Moderate confidence',
+  confidence_label: 'Medium',
   distribution: {
-    corridor_width_m: 130,
+    corridor_width_m: 50,
     segment_length_m: 250,
     segment_count: 9,
     covered_segments: 7,
     segment_coverage_ratio: 0.778,
+    average_segment_support: 0.61,
+    thirds_coverage: [0.67, 0.67, 1.0],
     max_unsupported_gap_m: 250,
     clustering_penalty: 0.1,
     effective_distributed_score: 0.76,
@@ -52,7 +71,7 @@ const sampleRoute: RouteComparisonItem = {
     {
       key: 'cctv_mapped',
       label: 'Publicly mapped CCTV locations',
-      weight: 0.08,
+      weight: 0.05,
       raw_value_label: 'Unknown / unmapped',
       normalized_score: null,
       status: 'unknown',
@@ -61,9 +80,11 @@ const sampleRoute: RouteComparisonItem = {
       fetched_at: null,
     },
   ],
-  unknown_factors: ['Publicly mapped CCTV coverage'],
+  unknown_factors: ['Publicly mapped CCTV locations'],
   nearby_places: [],
-  place_counts: { hospital: 1, police: 1, pharmacy: 2, shop_restaurant: 4, fuel: 0, cctv: 0 },
+  tea_stops: [sampleTeaStop],
+  selected_tea_stop: null,
+  place_counts: { hospital: 1, police: 1, pharmacy: 2, shop_restaurant: 4, tea_shop: 1, fuel: 0, cctv: 0 },
   open_at_passage_count: 5,
   verified_24_7_count: 2,
   unknown_hours_count: 1,
@@ -90,7 +111,7 @@ const sampleRoute: RouteComparisonItem = {
   ],
   provider: 'FOSSGIS OSRM Foot',
   data_sources: ['FOSSGIS OSRM Foot', 'OpenStreetMap Overpass'],
-  calculated_at: '2026-12-16T16:30:00Z',
+  calculated_at: '2026-12-17T15:30:00Z',
   summary: '5 open at passage · 7/9 segments covered',
 };
 
@@ -123,9 +144,10 @@ describe('Navigation progress & off-route detection', () => {
   });
 });
 
-describe('RouteComparisonPanel v2.0 Night Score & distribution UI', () => {
-  it('renders Night Score, distribution metrics, unknown data, and allows route selection', () => {
+describe('RouteComparisonPanel v4.0 Night Score, thirds & tea stop UI', () => {
+  it('renders Night Score, thirds distribution, tea stop cards, and Add as stop action', () => {
     const onSelect = vi.fn();
+    const onAddTea = vi.fn();
     const altRoute: RouteComparisonItem = {
       ...sampleRoute,
       id: 'route-2',
@@ -141,10 +163,12 @@ describe('RouteComparisonPanel v2.0 Night Score & distribution UI', () => {
       recommended_route_id: 'route-1',
       fastest_route_id: 'route-2',
       travel_mode: 'walking',
-      departure_time: '2026-12-16T22:00:00+05:30',
+      departure_time: '2026-12-17T21:00:00+05:30',
       timezone_name: 'Asia/Kolkata',
-      recommendation_explanation: 'Selected for distributed open businesses across 7/9 segments.',
-      disclaimer: 'A Night Score is an estimate based on available, imperfect data.',
+      tea_stops_available: true,
+      active_tea_stop: null,
+      recommendation_explanation: 'Selected for distributed open businesses.',
+      disclaimer: 'The Night Score estimates the availability and distribution of selected facilities.',
       is_demo_data: false,
       services: [],
       attributions: ['© OpenStreetMap contributors'],
@@ -159,21 +183,29 @@ describe('RouteComparisonPanel v2.0 Night Score & distribution UI', () => {
         onTogglePlaceCategory={vi.fn()}
         onStartNavigation={vi.fn()}
         onBackToSearch={vi.fn()}
+        onAddTeaStop={onAddTea}
+        onRemoveTeaStop={vi.fn()}
+        onFocusTeaStop={vi.fn()}
       />
     );
 
     expect(screen.getByText(/Night Score: 78 \/ 100/i)).toBeInTheDocument();
-    expect(screen.getByText(/Night Score: 61 \/ 100/i)).toBeInTheDocument();
-    expect(screen.getByText(/Missing or unknown data/i)).toBeInTheDocument();
-    expect(screen.getByText(/Segment coverage/i)).toBeInTheDocument();
+    expect(screen.getByText(/Thirds \(S\/M\/E\)/i)).toBeInTheDocument();
+
+    // Open Tea tab and verify Kalady Tea Stall + Hours unknown + Add as stop
+    fireEvent.click(screen.getByText(/🫖 Tea \(1\)/i));
+    expect(screen.getByText(/Kalady Tea Stall/i)).toBeInTheDocument();
+    expect(screen.getByText(/Hours unknown/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByText(/Add as stop/i));
+    expect(onAddTea).toHaveBeenCalledWith(sampleTeaStop);
 
     fireEvent.click(screen.getByText('Conventional Fastest Route'));
     expect(onSelect).toHaveBeenCalledWith('route-2');
   });
 });
 
-describe('SearchSheet travel mode, departure time & GPS error handling', () => {
-  it('switches travel mode and displays GPS permission denial clearly', () => {
+describe('SearchSheet v4.0 3-mode selector, tea toggle & GPS error handling', () => {
+  it('switches between Car, Bike, and Walking and toggles tea discovery', () => {
     const onUpdatePrefs = vi.fn();
     render(
       <SearchSheet
@@ -193,10 +225,11 @@ describe('SearchSheet travel mode, departure time & GPS error handling', () => {
           max_detour_ratio: 1.35,
           travel_mode: 'walking',
           include_places: true,
+          tea_stop_discovery: false,
         }}
         onUpdatePreferences={onUpdatePrefs}
         departureMode="now"
-        departureLocalValue="2026-12-16T22:00"
+        departureLocalValue="2026-12-17T21:00"
         onChangeDepartureMode={vi.fn()}
         onChangeDepartureLocalValue={vi.fn()}
         demoMode={false}
@@ -207,9 +240,17 @@ describe('SearchSheet travel mode, departure time & GPS error handling', () => {
     );
 
     expect(screen.getByRole('status')).toHaveTextContent('Location permission denied');
-    fireEvent.click(screen.getByText('Driving'));
+    fireEvent.click(screen.getByText('Bike'));
     expect(onUpdatePrefs).toHaveBeenCalledWith(
-      expect.objectContaining({ travel_mode: 'driving' })
+      expect.objectContaining({ travel_mode: 'motorbike' })
+    );
+    fireEvent.click(screen.getByText('Car'));
+    expect(onUpdatePrefs).toHaveBeenCalledWith(
+      expect.objectContaining({ travel_mode: 'car' })
+    );
+    fireEvent.click(screen.getByLabelText('Want tea on the way?'));
+    expect(onUpdatePrefs).toHaveBeenCalledWith(
+      expect.objectContaining({ tea_stop_discovery: true })
     );
   });
 });
@@ -221,8 +262,10 @@ describe('RouteComparisonPanel optional Groq AI visibility & ApiSetupModal', () 
       recommended_route_id: 'route-1',
       fastest_route_id: 'route-1',
       travel_mode: 'walking',
-      departure_time: '2026-12-16T22:00:00+05:30',
+      departure_time: '2026-12-17T21:00:00+05:30',
       timezone_name: 'Asia/Kolkata',
+      tea_stops_available: false,
+      active_tea_stop: null,
       recommendation_explanation: 'Night Score 78/100.',
       disclaimer: 'Not a safety guarantee.',
       is_demo_data: false,
@@ -239,6 +282,9 @@ describe('RouteComparisonPanel optional Groq AI visibility & ApiSetupModal', () 
         onTogglePlaceCategory={vi.fn()}
         onStartNavigation={vi.fn()}
         onBackToSearch={vi.fn()}
+        onAddTeaStop={vi.fn()}
+        onRemoveTeaStop={vi.fn()}
+        onFocusTeaStop={vi.fn()}
         groqConfigured={false}
       />
     );
@@ -253,6 +299,9 @@ describe('RouteComparisonPanel optional Groq AI visibility & ApiSetupModal', () 
         onTogglePlaceCategory={vi.fn()}
         onStartNavigation={vi.fn()}
         onBackToSearch={vi.fn()}
+        onAddTeaStop={vi.fn()}
+        onRemoveTeaStop={vi.fn()}
+        onFocusTeaStop={vi.fn()}
         groqConfigured={true}
       />
     );

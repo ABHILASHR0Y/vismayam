@@ -129,7 +129,7 @@ def test_distributed_fewer_shops_beats_many_clustered_shops() -> None:
 
     # 10 shops ALL clustered in the very first 200m of r_clustered (around lat 9.9315)
     clustered_places = [
-        _make_place(f"c{i}", f"Cluster Cafe {i}", "shop_restaurant", 9.9313 + i * 0.00015, 76.2673 + i * 0.00025, "24/7")
+        _make_place(f"c{i}", f"Cluster Cafe {i}", "shop_restaurant", 9.9313 + i * 0.00015, 76.2673 + i * 0.0001, "24/7")
         for i in range(10)
     ]
     # Only 6 shops evenly spread across the entire 3 km length of r_distributed
@@ -213,13 +213,13 @@ def test_walking_vs_driving_fuel_relevance_and_legality() -> None:
     assert walk_rec == "r-ped"
     assert all(p.mode_relevance == "low" for p in walk_map["r-hwy"].nearby_places if p.category == "fuel")
 
-    # Now evaluate driving on same corridor -> fuel relevance is high and motorway is eligible
-    r_drv_1 = _make_straight_route("r-drv-1", 0.0, duration_s=300.0, travel_mode="driving", road_classes=["motorway"])
-    r_drv_2 = _make_straight_route("r-drv-2", 0.02, duration_s=360.0, travel_mode="driving", road_classes=["secondary"])
+    # Now evaluate car on same corridor -> fuel relevance is high and motorway is eligible
+    r_drv_1 = _make_straight_route("r-drv-1", 0.0, duration_s=300.0, travel_mode="car", road_classes=["motorway"])
+    r_drv_2 = _make_straight_route("r-drv-2", 0.02, duration_s=360.0, travel_mode="car", road_classes=["secondary"])
     drv_routes, drv_rec, _, _ = score_and_classify_routes(
         [r_drv_1, r_drv_2],
         corridor_evidence=ev,
-        travel_mode="driving",
+        travel_mode="car",
         departure_dt=dep,
         timezone_name="Asia/Kolkata",
         settings=settings,

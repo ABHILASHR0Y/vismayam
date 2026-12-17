@@ -1,11 +1,28 @@
-"""Pydantic schemas for SafeRoute Phase 1 (v2.0 Night Score & Mode-Specific Scoring)."""
+"""Pydantic schemas for SafeRoute v4.0 (Car, Motorbike, Walking, Night Score & Tea Stops)."""
 
-from typing import Literal
-from pydantic import BaseModel, Field
+from typing import Annotated, Any, Literal
+from pydantic import BaseModel, BeforeValidator, Field
 
-TravelMode = Literal["walking", "driving"]
+
+def _normalize_travel_mode(v: Any) -> Any:
+    if isinstance(v, str):
+        low = v.strip().lower()
+        if low == "driving":
+            return "car"
+        if low == "bike":
+            return "motorbike"
+        return low
+    return v
+
+
+TravelMode = Annotated[
+    Literal["car", "motorbike", "walking"],
+    BeforeValidator(_normalize_travel_mode),
+]
+
 PlaceCategory = Literal[
     "shop_restaurant",
+    "tea_shop",
     "pharmacy",
     "fuel",
     "hospital",
@@ -23,14 +40,25 @@ class LatLng(BaseModel):
 
 
 class GeocodeResult(BaseModel):
-    """Geocoded address or point of interest."""
+    """Geocoded address, locality, or business/POI."""
 
     display_name: str
     short_name: str
     lat: float
     lng: float
     place_type: str = "place"
+    category: str = "place"
     source: str = "OpenStreetMap Nominatim"
+    match_confidence: Literal["high", "medium", "low"] = "high"
+
+
+class GeocodeSearchResponse(BaseModel):
+    """Structured search response preserving honesty when an exact POI is absent."""
+
+    query: str
+    exact_match_found: bool
+    notice: str | None = None
+    results: list[GeocodeResult]
 
 
 class NavigationStep(BaseModel):
@@ -46,7 +74,7 @@ class NavigationStep(BaseModel):
 
 
 class PlaceItem(BaseModel):
-    """Nearby facility, business, or publicly mapped CCTV camera along a route."""
+    """Nearby facility, business, tea shop, or publicly mapped CCTV camera along a route."""
 
     id: str
     name: str
@@ -63,7 +91,28 @@ class PlaceItem(BaseModel):
     mode_relevance: Literal["high", "moderate", "low"] = "moderate"
     cctv_caveat: str | None = None
     source: str
+    source_id: str | None = None
     fetched_at: str
+    data_confidence: Literal["high", "medium", "low"] = "medium"
+
+
+class TeaStopItem(BaseModel):
+    """Discovered tea shop or café near a candidate route."""
+
+    place_id: str
+    name: str
+    category: Literal["tea_shop", "cafe"] = "tea_shop"
+    latitude: float
+    longitude: float
+    route_distance_meters: float
+    detour_minutes: float
+    opening_status: Literal["open", "closed", "unknown"] = "unknown"
+    is_24_7: bool = False
+    opening_hours_raw: str | None = None
+    estimated_passage_time: str = ""
+    marker: str = "🫖"
+    source: str = "OpenStreetMap"
+    confidence: Literal["high", "medium", "low"] = "medium"
 
 
 class DistributionMetrics(BaseModel):
@@ -74,6 +123,11 @@ class DistributionMetrics(BaseModel):
     segment_count: int
     covered_segments: int
     segment_coverage_ratio: float = Field(..., ge=0.0, le=1.0)
+    average_segment_support: float = Field(default=0.0, ge=0.0, le=1.0)
+    thirds_coverage: list[float] = Field(
+        default_factory=lambda: [0.0, 0.0, 0.0],
+        description="Coverage ratio in [start, middle, end] thirds of the route.",
+    )
     max_unsupported_gap_m: float
     clustering_penalty: float = Field(..., ge=0.0, le=1.0)
     effective_distributed_score: float = Field(..., ge=0.0, le=1.0)
@@ -106,6 +160,7 @@ class RouteComparisonItem(BaseModel):
     color_hex: str
     label: str
     travel_mode: TravelMode
+    mode_experimental_notice: str | None = None
     departure_time: str
     estimated_arrival_time: str
     geometry: list[list[float]] = Field(
@@ -135,6 +190,8 @@ class RouteComparisonItem(BaseModel):
     factors: list[FactorEvaluation]
     unknown_factors: list[str]
     nearby_places: list[PlaceItem]
+    tea_stops: list[TeaStopItem] = Field(default_factory=list)
+    selected_tea_stop: TeaStopItem | None = None
     place_counts: dict[str, int]
     open_at_passage_count: int
     verified_24_7_count: int
@@ -173,6 +230,8 @@ class CompareRoutesRequest(BaseModel):
     corridor_width_m: float | None = Field(default=None, ge=30.0, le=1000.0)
     segment_length_m: float | None = Field(default=None, ge=50.0, le=5000.0)
     include_places: bool = True
+    tea_stop_discovery: bool = False
+    waypoint_stop: TeaStopItem | None = None
     demo_mode: bool = False
 
 
@@ -185,11 +244,43 @@ class CompareRoutesResponse(BaseModel):
     travel_mode: TravelMode
     departure_time: str
     timezone_name: str
+    tea_stops_available: bool = False
+    active_tea_stop: TeaStopItem | None = None
     recommendation_explanation: str
     disclaimer: str
     is_demo_data: bool = False
     services: list[ServiceStatus]
     attributions: list[str]
+
+
+class AddTeaStopRequest(BaseModel):
+    """Recalculate a route passing through a chosen tea stop waypoint."""
+
+    origin: LatLng
+    destination: LatLng
+    travel_mode: TravelMode = "walking"
+    departure_time: str | None = None
+    timezone_name: str = "UTC"
+    max_detour_ratio: float = Field(default=1.35, ge=1.0, le=2.5)
+    include_places: bool = True
+    tea_stop: TeaStopItem
+    demo_mode: bool = False
+
+
+class OffRouteRequest(BaseModel):
+    """Request to evaluate GPS deviation from a route polyline."""
+
+    position: LatLng
+    geometry: list[list[float]]
+    threshold_m: float = Field(default=65.0, ge=10.0, le=500.0)
+
+
+class OffRouteResponse(BaseModel):
+    """Deviation status relative to route geometry."""
+
+    distance_to_route_m: float
+    is_off_route: bool
+    progress_fraction: float
 
 
 class SavedPlaceCreate(BaseModel):
@@ -215,6 +306,7 @@ class UserPreferences(BaseModel):
     max_detour_ratio: float = Field(default=1.35, ge=1.0, le=2.5)
     travel_mode: TravelMode = "walking"
     include_places: bool = True
+    tea_stop_discovery: bool = False
 
 
 class ProviderSetupItem(BaseModel):
@@ -282,4 +374,3 @@ class AiExplainResponse(BaseModel):
     used_ai: bool
     model_used: str | None = None
     notice: str | None = None
-

@@ -41,26 +41,18 @@ class LocalStore:
                     id INTEGER PRIMARY KEY CHECK (id = 1),
                     max_detour_ratio REAL NOT NULL,
                     travel_mode TEXT NOT NULL,
-                    include_places INTEGER NOT NULL
+                    include_places INTEGER NOT NULL,
+                    tea_stop_discovery INTEGER NOT NULL DEFAULT 0
                 )
                 """
             )
-            # Migrate older Phase 1 schema smoothly if user_preferences existed with preference_profile
             cols = {
                 row["name"]
                 for row in conn.execute("PRAGMA table_info(user_preferences)").fetchall()
             }
-            if cols and "travel_mode" not in cols:
-                conn.execute("DROP TABLE user_preferences")
+            if cols and "tea_stop_discovery" not in cols:
                 conn.execute(
-                    """
-                    CREATE TABLE user_preferences (
-                        id INTEGER PRIMARY KEY CHECK (id = 1),
-                        max_detour_ratio REAL NOT NULL,
-                        travel_mode TEXT NOT NULL,
-                        include_places INTEGER NOT NULL
-                    )
-                    """
+                    "ALTER TABLE user_preferences ADD COLUMN tea_stop_discovery INTEGER NOT NULL DEFAULT 0"
                 )
             conn.commit()
 
@@ -100,33 +92,39 @@ class LocalStore:
     def get_preferences(self) -> UserPreferences:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT max_detour_ratio, travel_mode, include_places "
+                "SELECT max_detour_ratio, travel_mode, include_places, tea_stop_discovery "
                 "FROM user_preferences WHERE id = 1"
             ).fetchone()
         if not row:
             return UserPreferences()
-        mode = row["travel_mode"] if row["travel_mode"] in ("walking", "driving") else "walking"
+        raw_mode = row["travel_mode"]
+        if raw_mode == "driving":
+            raw_mode = "car"
+        mode = raw_mode if raw_mode in ("car", "motorbike", "walking") else "walking"
         return UserPreferences(
             max_detour_ratio=float(row["max_detour_ratio"]),
             travel_mode=mode,
             include_places=bool(row["include_places"]),
+            tea_stop_discovery=bool(row["tea_stop_discovery"]),
         )
 
     def update_preferences(self, prefs: UserPreferences) -> UserPreferences:
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO user_preferences (id, max_detour_ratio, travel_mode, include_places)
-                VALUES (1, ?, ?, ?)
+                INSERT INTO user_preferences (id, max_detour_ratio, travel_mode, include_places, tea_stop_discovery)
+                VALUES (1, ?, ?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET
                     max_detour_ratio = excluded.max_detour_ratio,
                     travel_mode = excluded.travel_mode,
-                    include_places = excluded.include_places
+                    include_places = excluded.include_places,
+                    tea_stop_discovery = excluded.tea_stop_discovery
                 """,
                 (
                     prefs.max_detour_ratio,
                     prefs.travel_mode,
                     1 if prefs.include_places else 0,
+                    1 if prefs.tea_stop_discovery else 0,
                 ),
             )
             conn.commit()

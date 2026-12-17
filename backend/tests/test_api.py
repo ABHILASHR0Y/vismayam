@@ -21,13 +21,14 @@ def test_health_and_provider_config(tmp_path: Path) -> None:
         client = TestClient(app)
         res = client.get("/api/health")
         assert res.status_code == 200
-        assert res.json()["version"] == "3.0"
+        assert res.json()["version"] == "4.0"
 
         cfg = client.get("/api/config/providers")
         assert cfg.status_code == 200
         data = cfg.json()
         assert "walking" in data["mode_weight_profiles"]
-        assert "driving" in data["mode_weight_profiles"]
+        assert "car" in data["mode_weight_profiles"]
+        assert "motorbike" in data["mode_weight_profiles"]
     finally:
         app.dependency_overrides.clear()
 
@@ -126,7 +127,7 @@ def test_geocode_error_returns_502(tmp_path: Path, monkeypatch) -> None:
     async def mock_search(*args, **kwargs):
         raise GeocodingServiceError("Rate limited by Nominatim")
 
-    monkeypatch.setattr("app.main.search_places", mock_search)
+    monkeypatch.setattr("app.main.search_places_structured", mock_search)
     app.dependency_overrides[get_active_settings] = lambda: _override_settings(tmp_path)
     try:
         client = TestClient(app)
@@ -161,14 +162,16 @@ def test_saved_places_and_preferences_crud(tmp_path: Path) -> None:
             "/api/preferences",
             json={
                 "max_detour_ratio": 1.25,
-                "travel_mode": "driving",
+                "travel_mode": "car",
                 "include_places": True,
+                "tea_stop_discovery": True,
             },
         )
         assert pref_put.status_code == 200
         pref_get = client.get("/api/preferences")
         assert pref_get.status_code == 200
-        assert pref_get.json()["travel_mode"] == "driving"
+        assert pref_get.json()["travel_mode"] == "car"
+        assert pref_get.json()["tea_stop_discovery"] is True
         assert pref_get.json()["max_detour_ratio"] == 1.25
     finally:
         app.dependency_overrides.clear()

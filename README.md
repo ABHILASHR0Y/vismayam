@@ -1,93 +1,69 @@
-# SafeRoute — Phase 1
+# SafeRoute — Phase 1 (v4.0)
 
-An intelligent, safety-aware navigation prototype built with **FastAPI**, **React + TypeScript**, and **MapLibre GL JS**.  
-SafeRoute compares alternative routes using transparent, documented safety-related evidence (nearby hospitals, police stations, pharmacies, open businesses, road class, and detour limits) rather than optimizing solely for travel time.
+A safety-aware, multi-modal navigation application supporting **Car**, **Bike (Motorbike)**, and **Walking**, transparent **Night Score** comparison, and optional **“Want tea on the way?”** tea-shop discovery & waypoint routing.
 
-> **Safety & Data Integrity Notice:** A route recommendation is not a guarantee of personal safety. Missing or outdated information is always marked **unknown** and is never treated as evidence that an area is safe or unsafe.
-
----
-
-## Project Structure
-
-```text
-SafeRouteAi/
-├── backend/
-│   ├── app/
-│   │   ├── config.py             # Environment settings & provider selection
-│   │   ├── main.py               # FastAPI routes (/api/geocode, /api/routes/compare, etc.)
-│   │   ├── models.py             # Pydantic schemas
-│   │   ├── storage.py            # SQLite persistence for recents, favourites & preferences
-│   │   └── services/
-│   │       ├── geo.py            # Haversine, point-to-polyline distance, bounding boxes
-│   │       ├── geocoding.py      # Nominatim forward & reverse geocoding
-│   │       ├── places.py         # Overpass POI + opening_hours parser & corridor filtering
-│   │       ├── rate_limiter.py   # Polite 1 req/s rate limiter & TTL cache
-│   │       ├── routing.py        # OSRM / GraphHopper multi-route retrieval
-│   │       └── scoring.py        # Transparent weighted scoring & detour limit model
-│   ├── tests/                    # pytest unit & API tests
-│   ├── .env.example
-│   ├── pyproject.toml
-│   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── api/client.ts
-│   │   ├── components/
-│   │   │   ├── MapCanvas.tsx           # MapLibre map, multi-route polylines, legend, POIs
-│   │   │   ├── NavigationOverlay.tsx   # Turn-by-turn progress, off-route detection, GPS test sim
-│   │   │   ├── RouteComparisonPanel.tsx# Cards, transparent factors, places, directions
-│   │   │   └── SearchSheet.tsx         # Origin/dest search, GPS, map-pick, recents, favourites
-│   │   ├── test/
-│   │   ├── utils/navigation.ts
-│   │   ├── App.tsx
-│   │   └── styles.css
-│   ├── index.html
-│   ├── package.json
-│   └── vite.config.ts
-├── chatgpt.txt                   # Phase 1 handover & milestone log
-└── README.md
-```
+> **Safety Statement:** The Night Score estimates the availability and distribution of selected facilities and infrastructure based on available data. It is not a crime probability, a guarantee of safety, or proof that a place is being monitored. Missing data is shown as **unknown**.
 
 ---
 
-## Local Setup & Running
+## Tech Stack & Architecture
 
-### 1. Backend (Python 3.12 + FastAPI)
+- **Frontend:** React 19, TypeScript, Vite 6, MapLibre GL JS 5, Lucide icons, Vitest (`frontend/`)
+- **Backend:** Python 3.12, FastAPI, Pydantic v2, httpx, pytest (`backend/`)
+- **Local Store:** SQLite (`backend/saferoute_phase1.db`) + backend-only secret store (`backend/.saferoute_secrets.json`, `0600`, git-ignored)
+
+---
+
+## Multi-Modal Routing & Provider Adapters
+
+| Travel Mode | Primary / Fallback Providers | Notes |
+|---|---|---|
+| **Car** | `openrouteservice` (`driving-car`) → `GraphHopper` (`car`) → `OSRM` (`driving`) | Respects motor road classes & restrictions |
+| **Bike (Motorbike)** | `FOSSGIS Valhalla` (`costing: "motorcycle"`) or `GraphHopper` (`scooter`) | Never silently falls back to cycling or walking |
+| **Walking** | `openrouteservice` (`foot-walking`) → `GraphHopper` (`foot`) → `FOSSGIS OSRM Foot` (`foot`) | Excludes motorways/restricted segments |
+
+---
+
+## Backend API Endpoints
+
+- `GET /api/health` — Backend & active adapter summary
+- `GET /api/search?q=...&bias_lat=...&bias_lng=...` — Kerala-biased multi-provider search with match-confidence filtering & honest misses
+- `GET /api/geocode?q=...` / `GET /api/reverse-geocode?lat=...&lng=...`
+- `POST /api/routes` (also `/api/routes/compare`, `/api/score`) — Multi-modal route alternatives, Night Score, confidence & optional tea stops
+- `GET /api/routes/{id}/facilities` & `GET /api/routes/{id}/tea-stops`
+- `POST /api/routes/{id}/add-stop` — Real waypoint recalculation through a selected tea shop + Night Score re-evaluation
+- `POST /api/navigation/off-route` — Evaluate GPS deviation from route geometry
+- `GET /api/setup/status`, `POST /api/setup/keys`, `DELETE /api/setup/keys/{key}`, `POST /api/setup/test/{provider}` — Backend-only API Setup wizard
+- `POST /api/ai/explain` — Optional read-only Groq plain-language summary (never computes or alters scores)
+
+---
+
+## Running Locally & Testing
 
 ```bash
+# Backend
 cd backend
-cp .env.example .env   # optional: add GRAPHHOPPER_API_KEY, MAPTILER_API_KEY, GOOGLE_PLACES_API_KEY
+cp .env.example .env   # optional API keys; never commit .env
 .venv/bin/uvicorn app.main:app --reload --port 8000
-```
 
-Run backend tests:
-
-```bash
-cd backend
+# Backend tests (24 tests)
 .venv/bin/pytest -v
-```
 
-### 2. Frontend (React + Vite + MapLibre GL JS)
-
-```bash
+# Frontend
 cd frontend
 npm run dev
-```
 
-Open `http://localhost:5173`. Vite proxies `/api/*` requests to `http://127.0.0.1:8000`.
-
-Run frontend tests & production build:
-
-```bash
-cd frontend
-npm test
-npm run build
+# Frontend tests & production build (7 tests)
+npm test && npm run build
 ```
 
 ---
 
-## Services, Licensing & Attribution
+## Environment Variables (Names Only)
 
-- **MapLibre GL JS**: Open-source map renderer (BSD).
-- **OpenFreeMap** (default tile style) or **MapTiler** (if `MAPTILER_API_KEY` is set): Vector base maps; OpenFreeMap requires visible attribution (`OpenFreeMap © OpenMapTiles Data from OpenStreetMap`).
-- **OpenStreetMap Nominatim & Overpass API**: Licensed under ODbL (`© OpenStreetMap contributors`). Public instances are rate-limited (~1 req/s for Nominatim; lightweight cached queries for Overpass).
-- **OSRM** (default zero-key routing) or **GraphHopper Directions API** (if `GRAPHHOPPER_API_KEY` is set): Supplies real road-network routes and turn-by-turn steps. Public OSRM demo server is strictly for prototyping (1 req/s, no SLA).
+- `APP_ENV`, `DATABASE_URL`, `USER_AGENT`
+- `ROUTING_PROVIDER`, `GEOCODING_PROVIDER`
+- `MAPTILER_API_KEY`, `MAPTILER_STYLE_URL`
+- `ORS_API_KEY`, `GRAPHHOPPER_API_KEY`, `GOOGLE_PLACES_API_KEY`
+- `OVERPASS_ENDPOINTS`
+- `GROQ_API_KEY`, `GROQ_MODEL_ID`

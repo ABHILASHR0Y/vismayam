@@ -2,12 +2,14 @@ import type {
   AiExplainResponse,
   CompareRoutesResponse,
   GeocodeResult,
+  GeocodeSearchResponse,
   LatLng,
   ProviderConfig,
   ProviderSetupItem,
   RouteComparisonItem,
   SavedPlaceRecord,
   SetupTestResponse,
+  TeaStopItem,
   TravelMode,
   UserPreferences,
 } from '../types';
@@ -39,9 +41,17 @@ export function fetchProviderConfig(): Promise<ProviderConfig> {
   return requestJson<ProviderConfig>('/api/config/providers');
 }
 
-export function searchLocations(query: string, limit = 5): Promise<GeocodeResult[]> {
+export function searchPlacesStructured(
+  query: string,
+  bias?: LatLng | null,
+  limit = 5
+): Promise<GeocodeSearchResponse> {
   const params = new URLSearchParams({ q: query, limit: String(limit) });
-  return requestJson<GeocodeResult[]>(`/api/geocode?${params.toString()}`);
+  if (bias) {
+    params.set('bias_lat', String(bias.lat));
+    params.set('bias_lng', String(bias.lng));
+  }
+  return requestJson<GeocodeSearchResponse>(`/api/search?${params.toString()}`);
 }
 
 export function reverseGeocodePoint(lat: number, lng: number): Promise<GeocodeResult> {
@@ -59,12 +69,37 @@ export function compareRoutes(payload: {
   timezone_name: string;
   max_detour_ratio: number;
   include_places: boolean;
+  tea_stop_discovery: boolean;
+  waypoint_stop?: TeaStopItem | null;
   demo_mode: boolean;
 }): Promise<CompareRoutesResponse> {
   return requestJson<CompareRoutesResponse>('/api/routes/compare', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
+}
+
+export function addTeaStopToRoute(
+  routeId: string,
+  payload: {
+    origin: LatLng;
+    destination: LatLng;
+    travel_mode: TravelMode;
+    departure_time: string | null;
+    timezone_name: string;
+    max_detour_ratio: number;
+    include_places: boolean;
+    tea_stop: TeaStopItem;
+    demo_mode: boolean;
+  }
+): Promise<CompareRoutesResponse> {
+  return requestJson<CompareRoutesResponse>(
+    `/api/routes/${encodeURIComponent(routeId)}/add-stop`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }
+  );
 }
 
 export function fetchSavedPlaces(): Promise<SavedPlaceRecord[]> {

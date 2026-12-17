@@ -2,29 +2,35 @@ import React, { useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  Bike,
   Camera,
   Car,
   CheckCircle2,
   ChevronRight,
   Clock,
+  Coffee,
   Compass,
   Footprints,
   Fuel,
   HelpCircle,
   Hospital,
   Info,
+  MapPin,
   Navigation,
   Pill,
   Shield,
   ShieldCheck,
   Sparkles,
   Store,
+  XCircle,
 } from 'lucide-react';
 import { explainRouteWithAi } from '../api/client';
 import type {
   CompareRoutesResponse,
   PlaceCategory,
   RouteComparisonItem,
+  TeaStopItem,
+  TravelMode,
 } from '../types';
 import { formatDistance, formatDuration } from '../utils/navigation';
 
@@ -36,6 +42,10 @@ interface RouteComparisonPanelProps {
   onTogglePlaceCategory: (cat: PlaceCategory) => void;
   onStartNavigation: (route: RouteComparisonItem) => void;
   onBackToSearch: () => void;
+  onAddTeaStop: (stop: TeaStopItem) => void;
+  onRemoveTeaStop: () => void;
+  onFocusTeaStop: (stop: TeaStopItem) => void;
+  addingStop?: boolean;
   groqConfigured?: boolean;
 }
 
@@ -44,7 +54,8 @@ const CATEGORY_INFO: {
   label: string;
   icon: React.ReactNode;
 }[] = [
-  { id: 'shop_restaurant', label: 'Shops & Cafes', icon: <Store size={13} /> },
+  { id: 'shop_restaurant', label: 'Shops', icon: <Store size={13} /> },
+  { id: 'tea_shop', label: 'Tea/Cafés', icon: <Coffee size={13} /> },
   { id: 'pharmacy', label: 'Pharmacies', icon: <Pill size={13} /> },
   { id: 'fuel', label: 'Petrol Pumps', icon: <Fuel size={13} /> },
   { id: 'hospital', label: 'Hospitals', icon: <Hospital size={13} /> },
@@ -60,6 +71,12 @@ function formatLocalTime(iso: string): string {
   }
 }
 
+function ModeIcon({ mode }: { mode: TravelMode }) {
+  if (mode === 'car') return <Car size={12} />;
+  if (mode === 'motorbike') return <Bike size={12} />;
+  return <Footprints size={12} />;
+}
+
 export const RouteComparisonPanel: React.FC<RouteComparisonPanelProps> = ({
   data,
   selectedRouteId,
@@ -68,9 +85,13 @@ export const RouteComparisonPanel: React.FC<RouteComparisonPanelProps> = ({
   onTogglePlaceCategory,
   onStartNavigation,
   onBackToSearch,
+  onAddTeaStop,
+  onRemoveTeaStop,
+  onFocusTeaStop,
+  addingStop = false,
   groqConfigured = false,
 }) => {
-  const [activeTab, setActiveTab] = useState<'factors' | 'places' | 'steps'>('factors');
+  const [activeTab, setActiveTab] = useState<'factors' | 'tea' | 'places' | 'steps'>('factors');
   const [aiQuestion, setAiQuestion] = useState('');
   const [aiLoading, setAiLoading] = useState(false);
   const [aiAnswer, setAiAnswer] = useState<{
@@ -119,14 +140,34 @@ export const RouteComparisonPanel: React.FC<RouteComparisonPanelProps> = ({
         </button>
         <div className="context-pills">
           <span className="route-count-pill">
-            {data.travel_mode === 'walking' ? <Footprints size={12} /> : <Car size={12} />}{' '}
-            {data.travel_mode}
+            <ModeIcon mode={data.travel_mode} />{' '}
+            {data.travel_mode === 'motorbike' ? 'Bike (Motorbike)' : data.travel_mode}
           </span>
           <span className="route-count-pill">
             <Clock size={12} /> {formatLocalTime(data.departure_time)}
           </span>
         </div>
       </div>
+
+      {data.active_tea_stop && (
+        <div className="tea-active-banner">
+          <div>
+            <strong>{data.active_tea_stop.marker} Tea stop active:</strong>{' '}
+            {data.active_tea_stop.name}
+            <div className="tea-active-sub">
+              Night Score and travel time reflect the complete journey including this stop.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="chip-btn"
+            onClick={onRemoveTeaStop}
+            disabled={addingStop}
+          >
+            <XCircle size={13} /> Remove stop
+          </button>
+        </div>
+      )}
 
       {data.is_demo_data && (
         <div className="notice-banner notice-warning">
@@ -211,9 +252,13 @@ export const RouteComparisonPanel: React.FC<RouteComparisonPanelProps> = ({
                 </span>
               </div>
 
+              {route.mode_experimental_notice && (
+                <div className="provisional-note">{route.mode_experimental_notice}</div>
+              )}
+
               {route.score_status === 'insufficient_data' && route.provisional_score !== null && (
                 <div className="provisional-note">
-                  Provisional sparse estimate: {Math.round(route.provisional_score)}/100 (low confidence)
+                  Provisional sparse estimate: {Math.round(route.provisional_score)}/100 (insufficient evidence)
                 </div>
               )}
 
@@ -240,7 +285,6 @@ export const RouteComparisonPanel: React.FC<RouteComparisonPanelProps> = ({
             </button>
           </div>
 
-          {/* Optional Read-Only Groq Summary (hidden unless Groq key configured) */}
           {groqConfigured && (
             <div className="groq-box">
               <div className="groq-top">
@@ -281,19 +325,23 @@ export const RouteComparisonPanel: React.FC<RouteComparisonPanelProps> = ({
             </div>
           )}
 
-          {/* Spatial Distribution & Passage-Time Summary */}
+          {/* Spatial Distribution & Route-Thirds Summary */}
           <div className="dist-grid">
             <div className="dist-cell">
-              <small>Segment coverage</small>
+              <small>Thirds (S/M/E)</small>
               <strong>
-                {selectedRoute.distribution.covered_segments}/{selectedRoute.distribution.segment_count}
+                {selectedRoute.distribution.thirds_coverage
+                  .map((t) => `${Math.round(t * 100)}%`)
+                  .join(' / ')}
               </strong>
-              <span>{Math.round(selectedRoute.distribution.segment_coverage_ratio * 100)}% of route</span>
+              <span>
+                {selectedRoute.distribution.covered_segments}/{selectedRoute.distribution.segment_count} segments
+              </span>
             </div>
             <div className="dist-cell">
               <small>Max unsupported gap</small>
               <strong>{Math.round(selectedRoute.distribution.max_unsupported_gap_m)} m</strong>
-              <span>{Math.round(selectedRoute.distribution.segment_length_m)} m segments</span>
+              <span>{Math.round(selectedRoute.distribution.segment_length_m)} m segs</span>
             </div>
             <div className="dist-cell">
               <small>Open at passage</small>
@@ -310,7 +358,16 @@ export const RouteComparisonPanel: React.FC<RouteComparisonPanelProps> = ({
               className={`tab-pill ${activeTab === 'factors' ? 'tab-pill-active' : ''}`}
               onClick={() => setActiveTab('factors')}
             >
-              Night Score Factors
+              Factors
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'tea'}
+              className={`tab-pill ${activeTab === 'tea' ? 'tab-pill-active' : ''}`}
+              onClick={() => setActiveTab('tea')}
+            >
+              🫖 Tea ({selectedRoute.tea_stops.length})
             </button>
             <button
               type="button"
@@ -328,7 +385,7 @@ export const RouteComparisonPanel: React.FC<RouteComparisonPanelProps> = ({
               className={`tab-pill ${activeTab === 'steps' ? 'tab-pill-active' : ''}`}
               onClick={() => setActiveTab('steps')}
             >
-              Directions ({selectedRoute.steps.length})
+              Steps ({selectedRoute.steps.length})
             </button>
           </div>
 
@@ -394,6 +451,76 @@ export const RouteComparisonPanel: React.FC<RouteComparisonPanelProps> = ({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {activeTab === 'tea' && (
+            <div className="tab-content">
+              {selectedRoute.tea_stops.length === 0 ? (
+                <div className="empty-state">
+                  No tea shops or cafés discovered within 300 m of this route (or enable “Want tea on the way?” on the search screen).
+                </div>
+              ) : (
+                <div className="places-list">
+                  {selectedRoute.tea_stops.map((stop) => {
+                    const isActive = data.active_tea_stop?.place_id === stop.place_id;
+                    return (
+                      <div key={stop.place_id} className="tea-stop-card">
+                        <div className="tea-stop-head">
+                          <div>
+                            <div className="place-name">
+                              {stop.marker} {stop.name}
+                              {stop.is_24_7 && <span className="tag-247">24/7</span>}
+                            </div>
+                            <div className="place-sub">
+                              {Math.round(stop.route_distance_meters)} m from route · ~+
+                              {stop.detour_minutes} min detour · {stop.source} ({stop.confidence})
+                            </div>
+                            {stop.opening_hours_raw && (
+                              <div className="place-hours">OSM hours: {stop.opening_hours_raw}</div>
+                            )}
+                          </div>
+                          <span className={`open-badge open-${stop.opening_status}`}>
+                            {stop.opening_status === 'open'
+                              ? 'Open at pass'
+                              : stop.opening_status === 'closed'
+                              ? 'Closed at pass'
+                              : 'Hours unknown'}
+                          </span>
+                        </div>
+                        <div className="tea-stop-actions">
+                          <button
+                            type="button"
+                            className="chip-btn"
+                            onClick={() => onFocusTeaStop(stop)}
+                          >
+                            <MapPin size={12} /> View on map
+                          </button>
+                          {isActive ? (
+                            <button
+                              type="button"
+                              className="chip-btn chip-btn-warn"
+                              onClick={onRemoveTeaStop}
+                              disabled={addingStop}
+                            >
+                              <XCircle size={12} /> Remove stop
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              className="chip-btn chip-btn-active"
+                              onClick={() => onAddTeaStop(stop)}
+                              disabled={addingStop}
+                            >
+                              <Coffee size={12} /> {addingStop ? 'Routing…' : 'Add as stop'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 

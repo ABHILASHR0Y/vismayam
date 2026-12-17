@@ -101,7 +101,7 @@ class Settings(BaseSettings):
     app_env: str = "development"
     database_url: str = "sqlite:///./saferoute_phase1.db"
 
-    routing_provider: Literal["auto", "ors", "graphhopper", "osrm"] = "auto"
+    routing_provider: Literal["auto", "ors", "graphhopper", "valhalla", "osrm"] = "auto"
     geocoding_provider: Literal["auto", "graphhopper", "photon", "nominatim"] = "auto"
 
     maptiler_api_key: str = ""
@@ -112,10 +112,11 @@ class Settings(BaseSettings):
     groq_api_key: str = ""
     groq_model_id: str = ""
 
-    user_agent: str = "SafeRoutePhase1/0.3 (local-development)"
+    user_agent: str = "SafeRoutePhase1/0.4 (local-development)"
     default_max_detour_ratio: float = 1.35
 
     ors_base_url: str = "https://api.openrouteservice.org"
+    valhalla_base_url: str = "https://valhalla1.openstreetmap.de"
     osrm_driving_base_url: str = "https://router.project-osrm.org"
     osrm_walking_base_url: str = "https://routing.openstreetmap.de/routed-foot"
     graphhopper_base_url: str = "https://graphhopper.com/api/1"
@@ -130,16 +131,24 @@ class Settings(BaseSettings):
     sqlite_db_path: str = "./saferoute_phase1.db"
     secrets_file_path: str = "./.saferoute_secrets.json"
 
-    # Configurable spatial segmentation, corridor & scoring parameters
-    walking_corridor_width_m: float = 130.0
-    driving_corridor_width_m: float = 250.0
+    # Default location bias (Kerala / Kochi-Angamaly region when user hasn't picked origin yet)
+    default_bias_lat: float = 10.15
+    default_bias_lng: float = 76.43
+
+    # Configurable spatial segmentation, corridor & scoring parameters (v4.0 defaults)
+    car_corridor_width_m: float = 100.0
+    motorbike_corridor_width_m: float = 80.0
+    walking_corridor_width_m: float = 50.0
+    car_segment_length_m: float = 500.0
+    motorbike_segment_length_m: float = 400.0
     walking_segment_length_m: float = 250.0
-    driving_segment_length_m: float = 750.0
-    walking_distance_decay_m: float = 85.0
-    driving_distance_decay_m: float = 175.0
-    max_facilities_per_segment_cap: float = 3.0
+    car_distance_decay_m: float = 75.0
+    motorbike_distance_decay_m: float = 60.0
+    walking_distance_decay_m: float = 40.0
     min_confidence_for_numeric_score: float = 0.35
     dedup_distance_m: float = 25.0
+    tea_near_route_meters: float = 300.0
+    tea_max_detour_minutes: float = 10.0
 
     http_timeout_seconds: float = 12.0
     overpass_timeout_seconds: float = 14.0
@@ -171,15 +180,16 @@ class Settings(BaseSettings):
         items = [u.strip() for u in self.overpass_endpoints.split(",") if u.strip()]
         return items or ["https://overpass-api.de/api/interpreter"]
 
-    def resolved_routing_provider(self) -> Literal["ors", "graphhopper", "osrm"]:
-        """Select active routing adapter: ORS primary if key set, GraphHopper, else OSRM."""
+    def resolved_routing_provider(self) -> Literal["ors", "graphhopper", "valhalla", "osrm"]:
+        """Select active routing adapter: ORS primary if key set, GraphHopper, Valhalla, or OSRM."""
         if self.routing_provider == "ors" and self.ors_api_key:
             return "ors"
         if self.routing_provider == "graphhopper" and self.graphhopper_api_key:
             return "graphhopper"
+        if self.routing_provider == "valhalla":
+            return "valhalla"
         if self.routing_provider == "osrm":
             return "osrm"
-        # Auto mode: ORS first, then GraphHopper, then OSRM
         if self.ors_api_key:
             return "ors"
         if self.graphhopper_api_key:

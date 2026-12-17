@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint for SafeRoute Phase 1 (v3.0 API Setup & Groq)."""
+"""FastAPI application entrypoint for SafeRoute v4.0 (Car, Motorbike, Walking & Tea Stops)."""
 
 from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -13,24 +13,33 @@ from app.config import (
     get_settings,
 )
 from app.models import (
+    AddTeaStopRequest,
     AiExplainRequest,
     AiExplainResponse,
     CompareRoutesRequest,
     CompareRoutesResponse,
     GeocodeResult,
+    GeocodeSearchResponse,
+    LatLng,
+    OffRouteRequest,
+    OffRouteResponse,
+    PlaceItem,
     ProviderSetupItem,
+    RouteComparisonItem,
     SavedPlaceCreate,
     SavedPlaceRecord,
     ServiceStatus,
     SetupKeysUpdate,
     SetupTestRequest,
     SetupTestResponse,
+    TeaStopItem,
     UserPreferences,
 )
+from app.services.geo import project_point_onto_polyline
 from app.services.geocoding import (
     GeocodingServiceError,
     reverse_geocode,
-    search_places,
+    search_places_structured,
 )
 from app.services.groq_explainer import explain_route_with_groq
 from app.services.opening_hours import parse_departure_datetime
@@ -52,13 +61,20 @@ from app.services.scoring import (
 )
 from app.storage import LocalStore
 
-# In-memory last test results keyed by provider id (never contains secrets)
 _last_provider_tests: dict[str, tuple[SetupStatusValue, str, list[str]]] = {}
+_route_session_cache: dict[str, RouteComparisonItem] = {}
+
+
+def _cache_computed_routes(routes: list[RouteComparisonItem]) -> None:
+    for r in routes:
+        if len(_route_session_cache) >= 60:
+            oldest = next(iter(_route_session_cache))
+            _route_session_cache.pop(oldest, None)
+        _route_session_cache[r.id] = r
 
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    """Run startup configuration audit without blocking app boot."""
     cfg = get_settings().effective_settings()
     application.state.startup_summary = {
         "routing_provider": cfg.resolved_routing_provider(),
@@ -70,9 +86,9 @@ async def lifespan(application: FastAPI):
 
 
 app = FastAPI(
-    title="SafeRoute Phase 1 API (v3.0)",
-    version="0.3.0",
-    description="Mode-specific, time-aware Night Score API with pluggable adapters & optional Groq explainer.",
+    title="SafeRoute Phase 1 API (v4.0)",
+    version="0.4.0",
+    description="Car, Motorbike & Walking Night Score navigation API with tea-stop discovery.",
     lifespan=lifespan,
 )
 
@@ -86,17 +102,16 @@ app.add_middleware(
 
 
 def get_store(settings: Settings = Depends(get_active_settings)) -> LocalStore:
-    """Dependency providing local SQLite store."""
     return LocalStore(settings.sqlite_db_path)
 
 
 @app.get("/api/health")
 async def health(settings: Settings = Depends(get_active_settings)) -> dict:
-    """Healthcheck endpoint reporting active integration summary (no secrets)."""
     return {
         "status": "ok",
         "phase": "1",
-        "version": "3.0",
+        "version": "4.0",
+        "supported_modes": ["car", "motorbike", "walking"],
         "routing_provider": settings.resolved_routing_provider(),
         "geocoding_provider": settings.resolved_geocoding_provider(),
         "tile_provider": "MapTiler" if settings.maptiler_api_key else "OpenFreeMap",
@@ -106,18 +121,18 @@ async def health(settings: Settings = Depends(get_active_settings)) -> dict:
 
 @app.get("/api/config/providers")
 async def provider_config(settings: Settings = Depends(get_active_settings)) -> dict:
-    """Expose active non-secret provider metadata, map style URL, and mode weight profiles."""
     routing_active = settings.resolved_routing_provider()
     tile_provider = "MapTiler" if settings.maptiler_api_key else "OpenFreeMap"
     routing_label = {
         "ors": "openrouteservice API",
         "graphhopper": "GraphHopper API",
+        "valhalla": "FOSSGIS Valhalla",
         "osrm": "OSRM / FOSSGIS",
     }[routing_active]
     attributions = [
         "© OpenStreetMap contributors (ODbL)",
         f"Map tiles: {tile_provider} / OpenMapTiles",
-        f"Routing: {routing_label}",
+        f"Routing: {routing_label} + Valhalla (Motorbike)",
         "Fix map data: openstreetmap.org/fixthemap",
     ]
     return {
@@ -141,7 +156,6 @@ async def provider_config(settings: Settings = Depends(get_active_settings)) -> 
 async def setup_status(
     settings: Settings = Depends(get_active_settings),
 ) -> list[ProviderSetupItem]:
-    """Return provider configuration & masked secret status for API Setup screen."""
     return build_provider_setup_list(settings, _last_provider_tests)
 
 
@@ -150,13 +164,11 @@ async def save_setup_keys(
     body: SetupKeysUpdate,
     base_settings: Settings = Depends(get_settings),
 ) -> list[ProviderSetupItem]:
-    """Save or replace API keys in backend secret store (chmod 0600, git-ignored)."""
     updates: dict[str, str] = {}
     for k, v in body.model_dump(exclude_none=True).items():
         if k in SECRET_KEYS or k in CONFIGURABLE_NON_SECRET_KEYS:
             updates[k] = str(v)
     SecretStore(base_settings.secrets_file_path).save_updates(updates)
-    # Clear stale test cache for updated providers
     if "maptiler_api_key" in updates or "maptiler_style_url" in updates:
         _last_provider_tests.pop("maptiler", None)
     if "ors_api_key" in updates:
@@ -175,7 +187,6 @@ async def delete_setup_key(
     key_name: str,
     base_settings: Settings = Depends(get_settings),
 ) -> list[ProviderSetupItem]:
-    """Remove a saved API key from the backend secret store."""
     if key_name not in SECRET_KEYS and key_name not in CONFIGURABLE_NON_SECRET_KEYS:
         raise HTTPException(status_code=400, detail="Unsupported key name.")
     SecretStore(base_settings.secrets_file_path).remove_key(key_name)
@@ -192,7 +203,6 @@ async def test_setup_provider(
     body: SetupTestRequest | None = None,
     settings: Settings = Depends(get_active_settings),
 ) -> SetupTestResponse:
-    """Perform a harmless connection test for a provider (returns Groq models when applicable)."""
     candidate = body.api_key if body else None
     status, message, models = await test_provider_connection(
         provider_id=provider_id,
@@ -214,7 +224,6 @@ async def ai_explain_endpoint(
     body: AiExplainRequest,
     settings: Settings = Depends(get_active_settings),
 ) -> AiExplainResponse:
-    """Optional read-only plain-language summary via Groq, grounded in backend facts only."""
     res = await explain_route_with_groq(
         route=body.route,
         recommendation_explanation=body.recommendation_explanation,
@@ -229,15 +238,44 @@ async def ai_explain_endpoint(
     )
 
 
+@app.get("/api/search", response_model=GeocodeSearchResponse)
+async def search_endpoint(
+    q: str = Query(..., min_length=2, max_length=200),
+    limit: int = Query(5, ge=1, le=8),
+    bias_lat: float | None = Query(default=None, ge=-90.0, le=90.0),
+    bias_lng: float | None = Query(default=None, ge=-180.0, le=180.0),
+    settings: Settings = Depends(get_active_settings),
+) -> GeocodeSearchResponse:
+    """Structured search for localities, landmarks, addresses & POIs (honest on misses)."""
+    try:
+        return await search_places_structured(
+            q,
+            settings=settings,
+            limit=limit,
+            bias_lat=bias_lat,
+            bias_lng=bias_lng,
+        )
+    except GeocodingServiceError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+
 @app.get("/api/geocode", response_model=list[GeocodeResult])
 async def geocode_endpoint(
     q: str = Query(..., min_length=2, max_length=200),
     limit: int = Query(5, ge=1, le=8),
+    bias_lat: float | None = Query(default=None, ge=-90.0, le=90.0),
+    bias_lng: float | None = Query(default=None, ge=-180.0, le=180.0),
     settings: Settings = Depends(get_active_settings),
 ) -> list[GeocodeResult]:
-    """Forward geocode a search query via active geocoding adapter."""
     try:
-        return await search_places(q, settings=settings, limit=limit)
+        res = await search_places_structured(
+            q,
+            settings=settings,
+            limit=limit,
+            bias_lat=bias_lat,
+            bias_lng=bias_lng,
+        )
+        return res.results
     except GeocodingServiceError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
@@ -248,25 +286,28 @@ async def reverse_geocode_endpoint(
     lng: float = Query(..., ge=-180.0, le=180.0),
     settings: Settings = Depends(get_active_settings),
 ) -> GeocodeResult:
-    """Reverse geocode coordinates via active geocoding adapter."""
     try:
         return await reverse_geocode(lat=lat, lng=lng, settings=settings)
     except GeocodingServiceError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
 
 
-@app.post("/api/routes/compare", response_model=CompareRoutesResponse)
-async def compare_routes_endpoint(
+async def _run_route_comparison(
     body: CompareRoutesRequest,
-    settings: Settings = Depends(get_active_settings),
+    settings: Settings,
 ) -> CompareRoutesResponse:
-    """Retrieve mode-specific routes, evaluate time-aware places & Night Scores."""
     try:
         departure_dt = parse_departure_datetime(body.departure_time, body.timezone_name)
     except ValueError as exc:
         raise HTTPException(
             status_code=400, detail=f"Invalid departure_time format: {exc}"
         ) from exc
+
+    waypoints: list[LatLng] | None = (
+        [LatLng(lat=body.waypoint_stop.latitude, lng=body.waypoint_stop.longitude)]
+        if body.waypoint_stop is not None
+        else None
+    )
 
     services: list[ServiceStatus] = []
     attributions = [
@@ -277,7 +318,10 @@ async def compare_routes_endpoint(
 
     if body.demo_mode:
         raw_routes = build_demo_routes(
-            body.origin, body.destination, travel_mode=body.travel_mode
+            body.origin,
+            body.destination,
+            travel_mode=body.travel_mode,
+            waypoints=waypoints,
         )
         services.append(
             ServiceStatus(
@@ -307,6 +351,7 @@ async def compare_routes_endpoint(
                 destination=body.destination,
                 travel_mode=body.travel_mode,
                 settings=settings,
+                waypoints=waypoints,
             )
         except RoutingServiceError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
@@ -361,8 +406,11 @@ async def compare_routes_endpoint(
         max_detour_ratio=body.max_detour_ratio,
         corridor_width_m=body.corridor_width_m,
         segment_length_m=body.segment_length_m,
+        tea_stop_discovery=body.tea_stop_discovery,
+        selected_tea_stop=body.waypoint_stop,
         is_demo_data=body.demo_mode,
     )
+    _cache_computed_routes(routes)
 
     return CompareRoutesResponse(
         routes=routes,
@@ -371,6 +419,8 @@ async def compare_routes_endpoint(
         travel_mode=body.travel_mode,
         departure_time=departure_dt.isoformat(),
         timezone_name=body.timezone_name,
+        tea_stops_available=any(len(r.tea_stops) > 0 for r in routes),
+        active_tea_stop=body.waypoint_stop,
         recommendation_explanation=explanation,
         disclaimer=NIGHT_SCORE_DISCLAIMER,
         is_demo_data=body.demo_mode,
@@ -379,11 +429,70 @@ async def compare_routes_endpoint(
     )
 
 
+@app.post("/api/routes/compare", response_model=CompareRoutesResponse)
+@app.post("/api/routes", response_model=CompareRoutesResponse)
+@app.post("/api/score", response_model=CompareRoutesResponse)
+async def compare_routes_endpoint(
+    body: CompareRoutesRequest,
+    settings: Settings = Depends(get_active_settings),
+) -> CompareRoutesResponse:
+    return await _run_route_comparison(body, settings)
+
+
+@app.get("/api/routes/{route_id}/facilities", response_model=list[PlaceItem])
+async def route_facilities(route_id: str) -> list[PlaceItem]:
+    route = _route_session_cache.get(route_id)
+    if not route:
+        raise HTTPException(status_code=404, detail="Route not found in session cache.")
+    return route.nearby_places
+
+
+@app.get("/api/routes/{route_id}/tea-stops")
+async def route_tea_stops(route_id: str) -> dict:
+    route = _route_session_cache.get(route_id)
+    if not route:
+        raise HTTPException(status_code=404, detail="Route not found in session cache.")
+    return {"route_id": route_id, "stops": route.tea_stops}
+
+
+@app.post("/api/routes/{route_id}/add-stop", response_model=CompareRoutesResponse)
+async def add_tea_stop_endpoint(
+    route_id: str,
+    body: AddTeaStopRequest,
+    settings: Settings = Depends(get_active_settings),
+) -> CompareRoutesResponse:
+    """Recalculate a genuine waypoint route through the selected tea stop and re-score."""
+    compare_req = CompareRoutesRequest(
+        origin=body.origin,
+        destination=body.destination,
+        travel_mode=body.travel_mode,
+        departure_time=body.departure_time,
+        timezone_name=body.timezone_name,
+        max_detour_ratio=body.max_detour_ratio,
+        include_places=body.include_places,
+        tea_stop_discovery=True,
+        waypoint_stop=body.tea_stop,
+        demo_mode=body.demo_mode,
+    )
+    return await _run_route_comparison(compare_req, settings)
+
+
+@app.post("/api/navigation/off-route", response_model=OffRouteResponse)
+async def evaluate_off_route(body: OffRouteRequest) -> OffRouteResponse:
+    dist_m, progress = project_point_onto_polyline(
+        body.position.lat, body.position.lng, body.geometry
+    )
+    return OffRouteResponse(
+        distance_to_route_m=round(dist_m, 1),
+        is_off_route=dist_m > body.threshold_m,
+        progress_fraction=round(progress, 3),
+    )
+
+
 @app.get("/api/saved-places", response_model=list[SavedPlaceRecord])
 async def list_saved_places(
     store: LocalStore = Depends(get_store),
 ) -> list[SavedPlaceRecord]:
-    """List saved recent destinations and favourite places."""
     return store.list_places()
 
 
@@ -392,7 +501,6 @@ async def create_saved_place(
     item: SavedPlaceCreate,
     store: LocalStore = Depends(get_store),
 ) -> SavedPlaceRecord:
-    """Save a recent destination or favourite location."""
     return store.save_place(item)
 
 
@@ -401,7 +509,6 @@ async def remove_saved_place(
     place_id: int,
     store: LocalStore = Depends(get_store),
 ) -> dict[str, bool]:
-    """Delete a saved place by ID."""
     deleted = store.delete_place(place_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Saved place not found.")
@@ -412,7 +519,6 @@ async def remove_saved_place(
 async def get_preferences(
     store: LocalStore = Depends(get_store),
 ) -> UserPreferences:
-    """Fetch persisted Phase 1 travel preferences."""
     return store.get_preferences()
 
 
@@ -421,5 +527,4 @@ async def put_preferences(
     prefs: UserPreferences,
     store: LocalStore = Depends(get_store),
 ) -> UserPreferences:
-    """Update Phase 1 travel preferences."""
     return store.update_preferences(prefs)

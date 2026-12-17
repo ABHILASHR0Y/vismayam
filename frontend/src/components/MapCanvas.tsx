@@ -8,6 +8,7 @@ import type {
   PlaceCategory,
   PlaceItem,
   RouteComparisonItem,
+  TeaStopItem,
 } from '../types';
 
 interface MapCanvasProps {
@@ -21,6 +22,10 @@ interface MapCanvasProps {
   mapPickTarget: 'origin' | 'destination' | null;
   onMapPick: (coords: LatLng) => void;
   visiblePlaceCategories: Set<PlaceCategory>;
+  teaDiscoveryEnabled: boolean;
+  activeTeaStop: TeaStopItem | null;
+  focusedTeaStop: TeaStopItem | null;
+  onAddTeaStop: (stop: TeaStopItem) => void;
   navigating: boolean;
 }
 
@@ -36,7 +41,8 @@ const CATEGORY_META: Record<
   police: { badge: 'P', color: '#1D4ED8', label: 'Police Station' },
   pharmacy: { badge: '+', color: '#059669', label: 'Pharmacy' },
   fuel: { badge: 'G', color: '#7C3AED', label: 'Petrol Pump / Fuel' },
-  shop_restaurant: { badge: 'S', color: '#D97706', label: 'Shop / Cafe' },
+  tea_shop: { badge: '🫖', color: '#B45309', label: 'Tea Shop / Café' },
+  shop_restaurant: { badge: 'S', color: '#D97706', label: 'Shop / Restaurant' },
   public_facility: { badge: 'F', color: '#6B7280', label: 'Public Facility' },
   cctv: { badge: 'C', color: '#0F766E', label: 'Publicly Mapped Camera' },
 };
@@ -60,6 +66,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   mapPickTarget,
   onMapPick,
   visiblePlaceCategories,
+  teaDiscoveryEnabled,
+  activeTeaStop,
+  focusedTeaStop,
+  onAddTeaStop,
   navigating,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -72,6 +82,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   const destMarkerRef = useRef<maplibregl.Marker | null>(null);
   const gpsMarkerRef = useRef<maplibregl.Marker | null>(null);
   const placeMarkersRef = useRef<maplibregl.Marker[]>([]);
+  const teaMarkersRef = useRef<maplibregl.Marker[]>([]);
   const renderedLayerIdsRef = useRef<string[]>([]);
   const renderedSourceIdsRef = useRef<string[]>([]);
 
@@ -81,6 +92,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
   onMapPickRef.current = onMapPick;
   const onSelectRouteRef = useRef(onSelectRoute);
   onSelectRouteRef.current = onSelectRoute;
+  const onAddTeaStopRef = useRef(onAddTeaStop);
+  onAddTeaStopRef.current = onAddTeaStop;
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -88,8 +101,8 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     const map = new maplibregl.Map({
       container: containerRef.current,
       style: styleUrl,
-      center: [76.285, 9.975],
-      zoom: 12.6,
+      center: [76.38, 10.12],
+      zoom: 11.6,
       attributionControl: false,
     });
 
@@ -308,7 +321,10 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
     if (!activeRoute) return;
 
     const filtered: PlaceItem[] = activeRoute.nearby_places
-      .filter((p) => visiblePlaceCategories.has(p.category))
+      .filter((p) => {
+        if (teaDiscoveryEnabled && p.category === 'tea_shop') return false; // shown as tea-cup markers
+        return visiblePlaceCategories.has(p.category);
+      })
       .slice(0, 50);
 
     for (const place of filtered) {
@@ -333,7 +349,7 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
           ? `Open at passage (${passageLabel})${place.is_24_7 ? ' · 24/7' : ''}`
           : place.opening_status === 'closed'
           ? `Closed at passage (${passageLabel})`
-          : 'Opening hours unknown';
+          : 'Hours unknown';
 
       const popupHtml = `
         <div class="poi-popup">
@@ -352,7 +368,76 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
         .addTo(map);
       placeMarkersRef.current.push(marker);
     }
-  }, [mapReady, routes, selectedRouteId, visiblePlaceCategories]);
+  }, [mapReady, routes, selectedRouteId, visiblePlaceCategories, teaDiscoveryEnabled]);
+
+  // Tea-cup markers (🫖 / ☕) when "Want tea on the way?" is enabled
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+
+    for (const m of teaMarkersRef.current) {
+      m.remove();
+    }
+    teaMarkersRef.current = [];
+
+    if (!teaDiscoveryEnabled && !activeTeaStop) return;
+
+    const activeRoute = routes.find((r) => r.id === selectedRouteId);
+    const stopsToDraw: TeaStopItem[] = activeTeaStop
+      ? [activeTeaStop]
+      : activeRoute?.tea_stops ?? [];
+
+    for (const stop of stopsToDraw) {
+      const isSelectedStop = activeTeaStop?.place_id === stop.place_id;
+      const el = document.createElement('div');
+      el.className = `tea-marker ${isSelectedStop ? 'tea-marker-active' : ''}`;
+      el.textContent = stop.marker || '🫖';
+      el.title = `${stop.name} (${Math.round(stop.route_distance_meters)} m away)`;
+      el.setAttribute('aria-label', `Tea stop: ${stop.name}`);
+
+      const statusText =
+        stop.opening_status === 'open'
+          ? `Open at passage${stop.is_24_7 ? ' · 24/7' : ''}`
+          : stop.opening_status === 'closed'
+          ? 'Closed at passage'
+          : 'Hours unknown';
+
+      const popupNode = document.createElement('div');
+      popupNode.className = 'poi-popup';
+      popupNode.innerHTML = `
+        <div class="poi-popup-cat">${stop.marker} ${stop.category === 'tea_shop' ? 'Tea Shop' : 'Café / Refreshment'}</div>
+        <div class="poi-popup-name">${escapeHtml(stop.name)}</div>
+        <div class="poi-popup-meta">${Math.round(stop.route_distance_meters)} m from route · ~+${stop.detour_minutes} min detour</div>
+        <div class="poi-popup-meta"><strong>${escapeHtml(statusText)}</strong> · ${escapeHtml(stop.source)}</div>
+      `;
+
+      if (!isSelectedStop) {
+        const addBtn = document.createElement('button');
+        addBtn.type = 'button';
+        addBtn.className = 'popup-add-stop-btn';
+        addBtn.textContent = 'Add as stop';
+        addBtn.onclick = () => onAddTeaStopRef.current(stop);
+        popupNode.appendChild(addBtn);
+      }
+
+      const marker = new maplibregl.Marker({ element: el })
+        .setLngLat([stop.longitude, stop.latitude])
+        .setPopup(new maplibregl.Popup({ offset: 16 }).setDOMContent(popupNode))
+        .addTo(map);
+      teaMarkersRef.current.push(marker);
+    }
+  }, [mapReady, routes, selectedRouteId, teaDiscoveryEnabled, activeTeaStop]);
+
+  // Fly to focused tea stop when user clicks "View on map"
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !focusedTeaStop) return;
+    map.flyTo({
+      center: [focusedTeaStop.longitude, focusedTeaStop.latitude],
+      zoom: 15.2,
+      duration: 500,
+    });
+  }, [focusedTeaStop]);
 
   function handleFitAll() {
     const map = mapRef.current;
@@ -458,6 +543,12 @@ export const MapCanvas: React.FC<MapCanvasProps> = ({
             <span className="legend-swatch" style={{ background: '#F59E0B' }} />
             <span>Alternative route</span>
           </div>
+          {teaDiscoveryEnabled && (
+            <div className="legend-row">
+              <span>🫖</span>
+              <span>Discovered tea shop / café (hours checked if mapped)</span>
+            </div>
+          )}
           <div className="legend-note">
             Line intensity reflects evidence completeness, not a safety guarantee.
           </div>

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ArrowUpDown,
+  Bike,
   Bookmark,
   Car,
   Clock,
@@ -14,7 +15,7 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
-import { searchLocations } from '../api/client';
+import { searchPlacesStructured } from '../api/client';
 import type {
   GeocodeResult,
   LocationPoint,
@@ -78,6 +79,7 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
   const [searchResults, setSearchResults] = useState<GeocodeResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchNotice, setSearchNotice] = useState<string | null>(null);
   const [showPrefs, setShowPrefs] = useState(false);
 
   React.useEffect(() => {
@@ -98,11 +100,17 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
     setActiveSearchField(field);
     setSearching(true);
     setSearchError(null);
+    setSearchNotice(null);
     try {
-      const results = await searchLocations(q, 5);
-      setSearchResults(results);
-      if (results.length === 0) {
-        setSearchError(`No locations found for "${q}". Try adding a city or landmark.`);
+      const bias = origin ? { lat: origin.lat, lng: origin.lng } : null;
+      const res = await searchPlacesStructured(q, bias, 5);
+      setSearchResults(res.results);
+      if (!res.exact_match_found || res.results.length === 0) {
+        setSearchError(
+          res.notice ?? `Could not find a matching place for "${q}".`
+        );
+      } else if (res.notice) {
+        setSearchNotice(res.notice);
       }
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : 'Location search failed.');
@@ -126,6 +134,7 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
       onSetDestination(point);
     }
     setSearchResults([]);
+    setSearchNotice(null);
     setActiveSearchField(null);
   }
 
@@ -165,29 +174,54 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
         <div className="hero-badge">SafeRoute · Night Score</div>
         <h2 className="hero-title">Compare routes by real-world support</h2>
         <p className="hero-subtitle">
-          Evaluates distributed open businesses at your expected passage time, mode-specific paths, and facility gaps.
+          Evaluates Car, Bike (Motorbike) &amp; Walking routes with distributed facilities and passage-time hours.
         </p>
       </div>
 
-      {/* Travel Mode Selector: Walking vs Driving */}
-      <div className="mode-switcher" role="group" aria-label="Travel mode">
+      {/* 3-Mode Selector: Car, Bike (Motorbike), Walking */}
+      <div className="mode-switcher-3" role="group" aria-label="Travel mode">
+        <button
+          type="button"
+          className={`mode-pill ${preferences.travel_mode === 'car' ? 'mode-pill-active' : ''}`}
+          onClick={() => handleSetMode('car')}
+        >
+          <Car size={15} />
+          <span>Car</span>
+        </button>
+        <button
+          type="button"
+          className={`mode-pill ${preferences.travel_mode === 'motorbike' ? 'mode-pill-active' : ''}`}
+          onClick={() => handleSetMode('motorbike')}
+          title="Motorbike / motorcycle routing"
+        >
+          <Bike size={15} />
+          <span>Bike</span>
+        </button>
         <button
           type="button"
           className={`mode-pill ${preferences.travel_mode === 'walking' ? 'mode-pill-active' : ''}`}
           onClick={() => handleSetMode('walking')}
         >
-          <Footprints size={16} />
+          <Footprints size={15} />
           <span>Walking</span>
         </button>
-        <button
-          type="button"
-          className={`mode-pill ${preferences.travel_mode === 'driving' ? 'mode-pill-active' : ''}`}
-          onClick={() => handleSetMode('driving')}
-        >
-          <Car size={16} />
-          <span>Driving</span>
-        </button>
       </div>
+
+      {/* Want tea on the way? Toggle */}
+      <label className="tea-toggle-card">
+        <div className="tea-toggle-text">
+          <strong>🫖 Want tea on the way?</strong>
+          <span>Show tea shops and cafés near your route</span>
+        </div>
+        <input
+          type="checkbox"
+          checked={preferences.tea_stop_discovery}
+          onChange={(e) =>
+            onUpdatePreferences({ ...preferences, tea_stop_discovery: e.target.checked })
+          }
+          aria-label="Want tea on the way?"
+        />
+      </label>
 
       {/* Departure Time Selector */}
       <div className="departure-bar">
@@ -255,7 +289,7 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
           <input
             type="text"
             className="pill-input"
-            placeholder="Search starting address or landmark…"
+            placeholder="Search locality, landmark, or address…"
             value={originQuery}
             onChange={(e) => setOriginQuery(e.target.value)}
             aria-label="Origin search"
@@ -318,7 +352,7 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
           <input
             type="text"
             className="pill-input"
-            placeholder="Search destination & press Enter…"
+            placeholder="e.g. Kalady, Angamaly, landmark, or POI…"
             value={destQuery}
             onChange={(e) => setDestQuery(e.target.value)}
             aria-label="Destination search"
@@ -336,6 +370,9 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
 
       {/* Search Results Dropdown */}
       {searchError && <div className="notice-banner notice-error">{searchError}</div>}
+      {searchNotice && !searchError && (
+        <div className="notice-banner notice-warning">{searchNotice}</div>
+      )}
       {searchResults.length > 0 && (
         <div className="results-card" role="listbox" aria-label="Search results">
           <div className="results-header">
@@ -345,7 +382,10 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
             <button
               type="button"
               className="text-btn"
-              onClick={() => setSearchResults([])}
+              onClick={() => {
+                setSearchResults([]);
+                setSearchNotice(null);
+              }}
             >
               Close
             </button>
@@ -359,8 +399,14 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
             >
               <MapPin size={16} className="result-icon" />
               <div className="result-text">
-                <div className="result-title">{res.short_name}</div>
+                <div className="result-title">
+                  {res.short_name}{' '}
+                  <span className="conf-mini">{res.match_confidence}</span>
+                </div>
                 <div className="result-sub">{res.display_name}</div>
+                <div className="result-sub">
+                  {res.place_type} · {res.source}
+                </div>
               </div>
             </button>
           ))}
@@ -380,7 +426,11 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
           </span>
           <span className="prefs-summary">
             Max +{Math.round((preferences.max_detour_ratio - 1) * 100)}% detour ·{' '}
-            {preferences.travel_mode === 'walking' ? 'Walking profile' : 'Driving profile'}
+            {preferences.travel_mode === 'motorbike'
+              ? 'Motorbike profile'
+              : preferences.travel_mode === 'car'
+              ? 'Car profile'
+              : 'Walking profile'}
           </span>
         </button>
 
@@ -413,7 +463,7 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
             </div>
 
             <label className="toggle-row">
-              <span>Fetch nearby places, fuel, pharmacies &amp; public CCTV (Overpass)</span>
+              <span>Fetch nearby places, tea shops, fuel &amp; public CCTV (Overpass)</span>
               <input
                 type="checkbox"
                 checked={preferences.include_places}
@@ -447,10 +497,16 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
         <Navigation size={17} />
         {comparing
           ? `Computing ${preferences.travel_mode} Night Scores…`
-          : `Compare ${preferences.travel_mode === 'walking' ? 'Walking' : 'Driving'} Routes`}
+          : `Compare ${
+              preferences.travel_mode === 'motorbike'
+                ? 'Bike (Motorbike)'
+                : preferences.travel_mode === 'car'
+                ? 'Car'
+                : 'Walking'
+            } Routes`}
       </button>
 
-      {/* Quick Test Route Sample */}
+      {/* Quick Test Route Sample (Angamaly -> Kalady) */}
       {!origin && !destination && (
         <div className="quick-try">
           <Sparkles size={14} />
@@ -460,20 +516,20 @@ export const SearchSheet: React.FC<SearchSheetProps> = ({
             className="text-btn"
             onClick={() => {
               onSetOrigin({
-                label: 'Ernakulam South',
-                displayName: 'Ernakulam Junction, Kochi, Kerala',
-                lat: 9.9685,
-                lng: 76.2903,
+                label: 'Angamaly',
+                displayName: 'Angamaly, Ernakulam, Kerala',
+                lat: 10.191,
+                lng: 76.3874,
               });
               onSetDestination({
-                label: 'Marine Drive Kochi',
-                displayName: 'Marine Drive, Ernakulam, Kochi',
-                lat: 9.9816,
-                lng: 76.2756,
+                label: 'Kalady',
+                displayName: 'Kalady, Ernakulam, Kerala',
+                lat: 10.1687,
+                lng: 76.4429,
               });
             }}
           >
-            Load Kochi sample trip
+            Load Angamaly → Kalady trip
           </button>
         </div>
       )}

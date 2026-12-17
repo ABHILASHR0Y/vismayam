@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Settings2, Shield } from 'lucide-react';
 import {
+  addTeaStopToRoute,
   compareRoutes,
   deleteSavedPlace,
   fetchPreferences,
@@ -23,6 +24,7 @@ import type {
   ProviderConfig,
   RouteComparisonItem,
   SavedPlaceRecord,
+  TeaStopItem,
   UserPreferences,
 } from './types';
 
@@ -52,20 +54,24 @@ export function App() {
     max_detour_ratio: 1.35,
     travel_mode: 'walking',
     include_places: true,
+    tea_stop_discovery: false,
   });
   const [departureMode, setDepartureMode] = useState<'now' | 'custom'>('now');
   const [departureLocalValue, setDepartureLocalValue] = useState<string>(defaultNightLocalValue);
   const [demoMode, setDemoMode] = useState(false);
 
   const [comparing, setComparing] = useState(false);
+  const [addingStop, setAddingStop] = useState(false);
   const [compareError, setCompareError] = useState<string | null>(null);
   const [comparison, setComparison] = useState<CompareRoutesResponse | null>(null);
   const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+  const [focusedTeaStop, setFocusedTeaStop] = useState<TeaStopItem | null>(null);
 
   const [visiblePlaceCategories, setVisiblePlaceCategories] = useState<Set<PlaceCategory>>(
     () =>
       new Set<PlaceCategory>([
         'shop_restaurant',
+        'tea_shop',
         'pharmacy',
         'fuel',
         'hospital',
@@ -100,14 +106,8 @@ export function App() {
 
   useEffect(() => {
     refreshProviderConfig();
-
-    fetchSavedPlaces()
-      .then(setSavedPlaces)
-      .catch(() => {});
-
-    fetchPreferences()
-      .then(setPreferences)
-      .catch(() => {});
+    fetchSavedPlaces().then(setSavedPlaces).catch(() => {});
+    fetchPreferences().then(setPreferences).catch(() => {});
   }, [refreshProviderConfig]);
 
   const requestCurrentLocation = useCallback(() => {
@@ -225,7 +225,7 @@ export function App() {
         source: rev.source,
       };
     } catch {
-      // Keep coordinate label if reverse geocoding unavailable
+      // Keep coordinate label
     }
 
     if (target === 'origin') {
@@ -235,7 +235,7 @@ export function App() {
     }
   }
 
-  async function runCompare(customOrigin?: LocationPoint) {
+  async function runCompare(customOrigin?: LocationPoint, waypointStop?: TeaStopItem | null) {
     const activeOrigin = customOrigin ?? origin;
     if (!activeOrigin || !destination) return;
     setComparing(true);
@@ -251,6 +251,8 @@ export function App() {
         timezone_name: localTimezone,
         max_detour_ratio: preferences.max_detour_ratio,
         include_places: preferences.include_places,
+        tea_stop_discovery: preferences.tea_stop_discovery,
+        waypoint_stop: waypointStop ?? null,
         demo_mode: demoMode,
       });
       setComparison(res);
@@ -264,8 +266,7 @@ export function App() {
           lng: destination.lng,
           kind: 'recent',
         });
-        const updated = await fetchSavedPlaces();
-        setSavedPlaces(updated);
+        setSavedPlaces(await fetchSavedPlaces());
       } catch {
         // Non-blocking
       }
@@ -275,6 +276,43 @@ export function App() {
       );
     } finally {
       setComparing(false);
+    }
+  }
+
+  async function handleAddTeaStop(stop: TeaStopItem) {
+    if (!origin || !destination) return;
+    const routeId = selectedRouteId ?? comparison?.routes[0]?.id ?? 'route-1';
+    setAddingStop(true);
+    setCompareError(null);
+    try {
+      const res = await addTeaStopToRoute(routeId, {
+        origin: { lat: origin.lat, lng: origin.lng },
+        destination: { lat: destination.lat, lng: destination.lng },
+        travel_mode: preferences.travel_mode,
+        departure_time: departureMode === 'custom' ? departureLocalValue : null,
+        timezone_name: localTimezone,
+        max_detour_ratio: preferences.max_detour_ratio,
+        include_places: preferences.include_places,
+        tea_stop: stop,
+        demo_mode: demoMode,
+      });
+      setComparison(res);
+      setSelectedRouteId(res.recommended_route_id ?? res.routes[0]?.id ?? null);
+    } catch (err) {
+      setCompareError(
+        err instanceof Error ? err.message : 'Unable to recalculate route through selected tea stop.'
+      );
+    } finally {
+      setAddingStop(false);
+    }
+  }
+
+  async function handleRemoveTeaStop() {
+    setAddingStop(true);
+    try {
+      await runCompare(undefined, null);
+    } finally {
+      setAddingStop(false);
     }
   }
 
@@ -371,7 +409,7 @@ export function App() {
     };
     setOrigin(newOrigin);
     setSimIndex(0);
-    await runCompare(newOrigin);
+    await runCompare(newOrigin, comparison?.active_tea_stop ?? null);
   }
 
   return (
@@ -443,7 +481,12 @@ export function App() {
               onBackToSearch={() => {
                 setComparison(null);
                 setSelectedRouteId(null);
+                setFocusedTeaStop(null);
               }}
+              onAddTeaStop={(stop) => void handleAddTeaStop(stop)}
+              onRemoveTeaStop={() => void handleRemoveTeaStop()}
+              onFocusTeaStop={(stop) => setFocusedTeaStop(stop)}
+              addingStop={addingStop}
               groqConfigured={Boolean(providerConfig?.groq_configured)}
             />
           ) : (
@@ -468,7 +511,7 @@ export function App() {
               onChangeDepartureLocalValue={setDepartureLocalValue}
               demoMode={demoMode}
               onToggleDemoMode={setDemoMode}
-              onCompareRoutes={() => runCompare()}
+              onCompareRoutes={() => void runCompare()}
               comparing={comparing}
             />
           )}
@@ -487,6 +530,10 @@ export function App() {
           mapPickTarget={mapPickTarget}
           onMapPick={handleMapPick}
           visiblePlaceCategories={visiblePlaceCategories}
+          teaDiscoveryEnabled={preferences.tea_stop_discovery}
+          activeTeaStop={comparison?.active_tea_stop ?? null}
+          focusedTeaStop={focusedTeaStop}
+          onAddTeaStop={(stop) => void handleAddTeaStop(stop)}
           navigating={navigating}
         />
       </main>

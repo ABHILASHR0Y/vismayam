@@ -1,4 +1,4 @@
-export type TravelMode = 'walking' | 'driving';
+export type TravelMode = 'car' | 'motorbike' | 'walking';
 
 export interface LatLng {
   lat: number;
@@ -11,7 +11,16 @@ export interface GeocodeResult {
   lat: number;
   lng: number;
   place_type: string;
+  category: string;
   source: string;
+  match_confidence: 'high' | 'medium' | 'low';
+}
+
+export interface GeocodeSearchResponse {
+  query: string;
+  exact_match_found: boolean;
+  notice: string | null;
+  results: GeocodeResult[];
 }
 
 export interface NavigationStep {
@@ -26,6 +35,7 @@ export interface NavigationStep {
 
 export type PlaceCategory =
   | 'shop_restaurant'
+  | 'tea_shop'
   | 'pharmacy'
   | 'fuel'
   | 'hospital'
@@ -49,7 +59,26 @@ export interface PlaceItem {
   mode_relevance: 'high' | 'moderate' | 'low';
   cctv_caveat: string | null;
   source: string;
+  source_id?: string | null;
   fetched_at: string;
+  data_confidence?: 'high' | 'medium' | 'low';
+}
+
+export interface TeaStopItem {
+  place_id: string;
+  name: string;
+  category: 'tea_shop' | 'cafe';
+  latitude: number;
+  longitude: number;
+  route_distance_meters: number;
+  detour_minutes: number;
+  opening_status: 'open' | 'closed' | 'unknown';
+  is_24_7: boolean;
+  opening_hours_raw: string | null;
+  estimated_passage_time: string;
+  marker: string;
+  source: string;
+  confidence: 'high' | 'medium' | 'low';
 }
 
 export interface DistributionMetrics {
@@ -58,6 +87,8 @@ export interface DistributionMetrics {
   segment_count: number;
   covered_segments: number;
   segment_coverage_ratio: number;
+  average_segment_support: number;
+  thirds_coverage: number[];
   max_unsupported_gap_m: number;
   clustering_penalty: number;
   effective_distributed_score: number;
@@ -85,6 +116,7 @@ export interface RouteComparisonItem {
   color_hex: string;
   label: string;
   travel_mode: TravelMode;
+  mode_experimental_notice?: string | null;
   departure_time: string;
   estimated_arrival_time: string;
   geometry: [number, number][]; // [lng, lat]
@@ -105,6 +137,8 @@ export interface RouteComparisonItem {
   factors: FactorEvaluation[];
   unknown_factors: string[];
   nearby_places: PlaceItem[];
+  tea_stops: TeaStopItem[];
+  selected_tea_stop: TeaStopItem | null;
   place_counts: Record<string, number>;
   open_at_passage_count: number;
   verified_24_7_count: number;
@@ -131,6 +165,8 @@ export interface CompareRoutesResponse {
   travel_mode: TravelMode;
   departure_time: string;
   timezone_name: string;
+  tea_stops_available: boolean;
+  active_tea_stop: TeaStopItem | null;
   recommendation_explanation: string;
   disclaimer: string;
   is_demo_data: boolean;
@@ -142,6 +178,7 @@ export interface UserPreferences {
   max_detour_ratio: number;
   travel_mode: TravelMode;
   include_places: boolean;
+  tea_stop_discovery: boolean;
 }
 
 export interface SavedPlaceRecord {
